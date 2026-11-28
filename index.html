@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta name="referrer" content="no-referrer">
+<title>Shared Document</title>
+<style>
+  :root { color-scheme: dark light; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    background: #0f131a;
+    color: #f3f4f6;
+    font-family: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', sans-serif;
+    line-height: 1.7;
+  }
+  @media (prefers-color-scheme: light) {
+    body { background: #f6f4f0; color: #1e293b; }
+    .card { background: #ffffff !important; border-color: rgba(15,23,42,0.14) !important; }
+  }
+  .card {
+    max-width: 440px;
+    width: 100%;
+    background: #181e29;
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 14px;
+    padding: 22px 20px;
+    font-size: 14.5px;
+    box-sizing: border-box;
+  }
+  .card.err { border-color: #d98a3c; }
+  h1 { margin: 0 0 8px; font-size: 17px; }
+  p { margin: 0; }
+</style>
+</head>
+<body>
+<div class="card" id="box">
+  <h1 id="ttl">共有ページ</h1>
+  <p id="msg">読み込み・復号しています...</p>
+</div>
+<script>
+(async function () {
+  var ttlEl = document.getElementById('ttl');
+  var msgEl = document.getElementById('msg');
+  var boxEl = document.getElementById('box');
+  function showErr(title, text) {
+    ttlEl.textContent = title;
+    msgEl.textContent = text;
+    boxEl.className = 'card err';
+  }
+  try {
+    var rawHash = (location.hash || '').replace(/^#/, '');
+    var colonIdx = rawHash.indexOf(':');
+    var keyPart = colonIdx >= 0 ? rawHash.slice(0, colonIdx) : rawHash;
+    var tabPart = colonIdx >= 0 ? rawHash.slice(colonIdx + 1) : '';
+    if (!keyPart || !/^[A-Za-z0-9_-]{43}$/.test(keyPart)) {
+      showErr('閲覧キーが必要です', '共有URLが完全ではありません（末尾の # 以降のキーが含まれていません）。受け取ったリンク全体から開き直してください。');
+      return;
+    }
+    if (!window.crypto || !window.crypto.subtle) {
+      showErr('ブラウザ非対応', 'お使いのブラウザは暗号化ページの復号に対応していません。Safari または Chrome で開き直してください。');
+      return;
+    }
+    var res = await fetch('./payload.bin', { cache: 'no-cache' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    var buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.byteLength < 29) throw new Error('Invalid payload');
+    var iv = buf.slice(0, 12);
+    var ct = buf.slice(12);
+    var b64 = keyPart.replace(/-/g, '+').replace(/_/g, '/') + '=';
+    var bin = atob(b64);
+    var rawKey = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) rawKey[i] = bin.charCodeAt(i);
+    var cryptoKey = await crypto.subtle.importKey('raw', rawKey, 'AES-GCM', false, ['decrypt']);
+    var plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: iv }, cryptoKey, ct);
+    var htmlText = new TextDecoder('utf-8').decode(plainBuf);
+
+    var doc = new DOMParser().parseFromString(htmlText, 'text/html');
+    window.__SHARE_KEY__ = keyPart;
+    if (tabPart) {
+      try { history.replaceState(null, '', '#' + keyPart + ':' + tabPart); } catch (e) {}
+    }
+
+    var themeAttr = doc.documentElement.getAttribute('data-theme');
+    if (themeAttr) document.documentElement.setAttribute('data-theme', themeAttr);
+    document.documentElement.lang = doc.documentElement.lang || 'ja';
+
+    var keepHead = Array.from(document.head.querySelectorAll('meta[name="robots"], meta[name="referrer"]'));
+    document.head.innerHTML = '';
+    keepHead.forEach(function (m) { document.head.appendChild(m); });
+    Array.from(doc.head.childNodes).forEach(function (node) {
+      if (node.nodeType === 1 && node.tagName === 'META') {
+        var nm = (node.getAttribute('name') || '').toLowerCase();
+        if (nm === 'robots' || nm === 'referrer') return;
+      }
+      document.head.appendChild(document.importNode(node, true));
+    });
+
+    var scripts = [];
+    document.body.innerHTML = '';
+    Array.from(doc.body.childNodes).forEach(function (node) {
+      if (node.nodeType === 1 && node.tagName === 'SCRIPT') {
+        scripts.push(node.textContent || '');
+      } else {
+        document.body.appendChild(document.importNode(node, true));
+      }
+    });
+
+    for (var j = 0; j < scripts.length; j++) {
+      var s = document.createElement('script');
+      s.textContent = scripts[j];
+      document.body.appendChild(s);
+    }
+  } catch (e) {
+    showErr('読み込みエラー', '復号または読み込みに失敗しました。URL全体が切れていないか確認のうえ、Safari等で開き直してください。');
+  }
+})();
+</script>
+</body>
+</html>
